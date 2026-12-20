@@ -260,10 +260,19 @@ namespace eka2l1::epoc::socket {
     }
 
     void socket_socket::write(service::ipc_context *ctx) {
-        std::uint8_t *packet_buffer = ctx->get_descriptor_argument_ptr(2);
         std::size_t packet_size = ctx->get_argument_data_size(2);
 
-        if (!packet_buffer || !packet_size) {
+        // An empty descriptor is a write of nothing, which ESock completes at once. HP Mobile
+        // Printing's socket port starts every job with one (a TPtr8 not yet pointed anywhere); an
+        // error here made the 9300 say "Problem detected, printing discontinued".
+        if (packet_size == 0) {
+            ctx->complete(epoc::error_none);
+            return;
+        }
+
+        std::uint8_t *packet_buffer = ctx->get_descriptor_argument_ptr(2);
+
+        if (!packet_buffer) {
             ctx->complete(epoc::error_argument);
             return;
         }
@@ -297,14 +306,14 @@ namespace eka2l1::epoc::socket {
 
     void socket_socket::send(service::ipc_context *ctx, const bool has_return_length, const bool has_addr) {
         std::optional<std::uint32_t> flags = std::nullopt;
-        std::uint8_t *packet_buffer = ctx->get_descriptor_argument_ptr(2);
         std::size_t packet_size = ctx->get_argument_data_size(2);
+        std::uint8_t *packet_buffer = packet_size ? ctx->get_descriptor_argument_ptr(2) : nullptr;
 
-        if (!packet_buffer || !packet_size) {
+        if (packet_size && !packet_buffer) {
             ctx->complete(epoc::error_argument);
             return;
         }
-        
+
         std::uint32_t *size_return = nullptr;
         if (has_return_length) {
             size_return = reinterpret_cast<std::uint32_t*>(ctx->get_descriptor_argument_ptr(0));
@@ -330,6 +339,15 @@ namespace eka2l1::epoc::socket {
                 ctx->complete(epoc::error_argument);
                 return;
             }
+        }
+
+        // Sending nothing completes at once, as on the device (see write).
+        if (packet_size == 0) {
+            if (size_return) {
+                *size_return = 0;
+            }
+            ctx->complete(epoc::error_none);
+            return;
         }
 
         epoc::notify_info info(ctx->msg->request_sts, ctx->msg->own_thr);
