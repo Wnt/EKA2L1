@@ -51,7 +51,9 @@ TEST_CASE("recognizer_reports_apparc_confidence_values", "applist") {
     REQUIRE(data_recognition_confidence_possible == 0);
     REQUIRE(data_recognition_confidence_unlikely == -100);
 
-    data_recog_result unknown = recognize(bytes("nothing in particular"), u"c:\\data\\thing.bin");
+    // Binary bytes that match no signature and a name that says nothing.
+    data_recog_result unknown = recognize({ 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B },
+        u"c:\\data\\thing.bin");
     REQUIRE(type_of(unknown) == "application/octet-stream");
     REQUIRE(unknown.confidence_rating_ > data_recognition_confidence_possible);
 }
@@ -114,4 +116,32 @@ TEST_CASE("recognizer_knows_the_series80_media_types", "applist") {
     REQUIRE(type_of(named) == "video/3gpp");
     REQUIRE(named.confidence_rating_ > data_recognition_confidence_possible);
     REQUIRE(type_of(recognize(bytes("nothing at all"), u"c:\\tune.mid")) == "audio/midi");
+}
+
+TEST_CASE("recognizer_types_native_documents_by_their_uids", "applist") {
+    // What the 9300's Documents writes: KDirectFileStoreLayoutUid, KUidAppDllDoc16, the Word UID.
+    data_recog_result word = recognize({ 0x37, 0, 0, 0x10, 0x12, 0x3A, 0, 0x10, 0x64, 0x3A, 0, 0x10, 0xEC, 0xD6, 0x14, 0xFB },
+        u"c:\\My files\\Dog says hello");
+    REQUIRE(type_of(word) == "x-epoc/x-app268450404");
+    REQUIRE(word.type_.uid_ == 0x10003A64);
+    REQUIRE(word.confidence_rating_ == data_recognition_confidence_certain);
+
+    // KUidAppDllDoc8 in a permanent file store (Sheet, 0x10003A7D).
+    data_recog_result sheet = recognize({ 0x50, 0, 0, 0x10, 0x6D, 0, 0, 0x10, 0x7D, 0x3A, 0, 0x10 }, u"c:\\Sheet");
+    REQUIRE(type_of(sheet) == "x-epoc/x-app268450429");
+
+    // A multi-bitmap file is a direct file store too, but not a document.
+    REQUIRE(type_of(recognize({ 0x37, 0, 0, 0x10, 0x42, 0, 0, 0x10, 0, 0, 0, 0 }, u"c:\\a")) == "image/x-epoc-mbm");
+}
+
+TEST_CASE("recognizer_knows_text_and_the_office_formats", "applist") {
+    REQUIRE(type_of(recognize(bytes("Dog says hello\r\nsecond line\t"), u"c:\\notes")) == "text/plain");
+    REQUIRE(type_of(recognize(bytes("anything"), u"c:\\readme.TXT")) == "text/plain");
+
+    // The compound-file magic says nothing about which Office program wrote it.
+    const std::vector<std::uint8_t> ole = { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0, 0, 0 };
+    REQUIRE(type_of(recognize(ole, u"c:\\a.doc")) == "application/msword");
+    REQUIRE(type_of(recognize(ole, u"c:\\a.xls")) == "application/msexcel");
+    REQUIRE(type_of(recognize(ole, u"c:\\a.ppt")) == "application/vnd.ms-powerpoint");
+    REQUIRE(type_of(recognize(bytes("BEGIN:VCALENDAR\r\n"), u"c:\\a.vcs")) == "text/X-vCalendar");
 }

@@ -1192,6 +1192,126 @@ namespace eka2l1 {
         ctx.complete(epoc::error_none);
     }
 
+    void applist_server::open_document_with(service::ipc_context &ctx, const std::u16string &path, const epoc::uid app_uid,
+        const char *op_name) {
+        apa_app_registry *reg = get_registration(app_uid);
+        if (!reg) {
+            LOG_ERROR(SERVICE_APPLIST, "{}: no application 0x{:X} for {}", op_name, app_uid, common::ucs2_to_utf8(path));
+            ctx.complete(epoc::error_not_found);
+            return;
+        }
+
+        epoc::apa::command_line parameter;
+        parameter.launch_cmd_ = epoc::apa::command_open;
+        parameter.document_name_ = path;
+
+        kernel::uid thread_id = 0;
+        if (!launch_app(*reg, parameter, &thread_id)) {
+            LOG_ERROR(SERVICE_APPLIST, "{}: cannot start application 0x{:X} for {}", op_name, app_uid, common::ucs2_to_utf8(path));
+            ctx.complete(epoc::error_general);
+            return;
+        }
+
+        LOG_TRACE(SERVICE_APPLIST, "{}: app 0x{:X}, command line {}", op_name, app_uid,
+            common::ucs2_to_utf8(parameter.to_string(true)));
+
+        ctx.write_data_to_descriptor_argument<kernel::uid_eka1>(2, static_cast<kernel::uid_eka1>(thread_id));
+        ctx.complete(epoc::error_none);
+    }
+
+    void applist_server::start_document_s60v2(service::ipc_context &ctx) {
+        std::optional<std::u16string> path = ctx.get_argument_value<std::u16string>(0);
+        if (!path || path->empty()) {
+            ctx.complete(epoc::error_argument);
+            return;
+        }
+
+        std::string mime;
+        epoc::uid type_uid = 0;
+        const epoc::uid app_uid = app_for_document(path.value(), mime, type_uid);
+
+        LOG_INFO(SERVICE_APPLIST, "StartDocument {}: {} -> 0x{:X}", common::ucs2_to_utf8(path.value()), mime, app_uid);
+
+        if (!app_uid) {
+            // AppArc leaves with KErrNotFound when no application handles the document's type.
+            ctx.complete(epoc::error_not_found);
+            return;
+        }
+
+        open_document_with(ctx, path.value(), app_uid, "StartDocument");
+    }
+
+    void applist_server::start_document_by_data_type_s60v2(service::ipc_context &ctx) {
+        std::optional<std::u16string> path = ctx.get_argument_value<std::u16string>(0);
+        std::optional<applist_data_type> type = ctx.get_argument_data_from_descriptor<applist_data_type>(1);
+        if (!path || path->empty() || !type || (type->data_type.get_length() > sizeof(type->data_type.data))) {
+            ctx.complete(epoc::error_argument);
+            return;
+        }
+
+        const std::string mime(type->data_type.data, type->data_type.get_length());
+        const epoc::uid app_uid = app_for_data_type(mime, 0);
+
+        LOG_INFO(SERVICE_APPLIST, "StartDocument {} as {} -> 0x{:X}", common::ucs2_to_utf8(path.value()), mime, app_uid);
+
+        if (!app_uid) {
+            ctx.complete(epoc::error_not_found);
+            return;
+        }
+
+        open_document_with(ctx, path.value(), app_uid, "StartDocumentByDataType");
+    }
+
+    void applist_server::recognize_data_s60v2(service::ipc_context &ctx) {
+        const std::optional<std::u16string> name = ctx.get_argument_value<std::u16string>(0);
+        std::uint8_t *data = ctx.get_descriptor_argument_ptr(1);
+        const std::size_t data_size = ctx.get_argument_data_size(1);
+
+        if (!data && data_size != 0) {
+            ctx.complete(epoc::error_argument);
+            return;
+        }
+
+        std::uint8_t empty_data = 0;
+        common::ro_buf_stream stream(data ? data : &empty_data, data_size);
+        const data_recog_result result = recognize_data_impl(stream, name.value_or(std::u16string()));
+
+        ctx.write_data_to_descriptor_argument<data_recog_result>(2, result);
+        ctx.complete(epoc::error_none);
+    }
+
+    void applist_server::recognize_specific_data_s60v2(service::ipc_context &ctx) {
+        const std::optional<std::u16string> name = ctx.get_argument_value<std::u16string>(0);
+        std::uint8_t *data = ctx.get_descriptor_argument_ptr(1);
+        const std::size_t data_size = ctx.get_argument_data_size(1);
+        std::optional<applist_data_type> type = ctx.get_argument_data_from_descriptor<applist_data_type>(2);
+
+        if ((!data && data_size != 0) || !type || (type->data_type.get_length() > sizeof(type->data_type.data))) {
+            ctx.complete(epoc::error_argument);
+            return;
+        }
+
+        std::uint8_t empty_data = 0;
+        common::ro_buf_stream stream(data ? data : &empty_data, data_size);
+        data_recog_result result = recognize_data_impl(stream, name.value_or(std::u16string()));
+
+        const std::string wanted(type->data_type.data, type->data_type.get_length());
+        const std::string got = result.type_.type_name_.to_std_string(nullptr);
+
+        ctx.complete(((common::compare_ignore_case(wanted.c_str(), got.c_str()) == 0) && (result.confidence_rating_ >= accepted_confidence_)) ? 1 : 0);
+    }
+
+    void applist_server::get_app_for_data_type_s60v2(service::ipc_context &ctx) {
+        std::optional<applist_data_type> type = ctx.get_argument_data_from_descriptor<applist_data_type>(0);
+        if (!type || (type->data_type.get_length() > sizeof(type->data_type.data))) {
+            ctx.complete(epoc::error_argument);
+            return;
+        }
+
+        const std::string mime(type->data_type.data, type->data_type.get_length());
+        ctx.complete(static_cast<int>(app_for_data_type(mime, 0)));
+    }
+
     void applist_server::get_preferred_buf_size(service::ipc_context &ctx) {
         LOG_TRACE(SERVICE_APPLIST, "AppList::GetPreferredBufSize stubbed to 0");
 
@@ -1222,15 +1342,43 @@ namespace eka2l1 {
         return token == pattern.size();
     }
 
+    // KDirectFileStoreLayoutUid or KPermanentFileStoreLayoutUid, then KUidAppDllDoc8 or KUidAppDllDoc16
+    // (Documents, Sheet, Presentations and Desk notes on the 9300 write 0x10000037, 0x10003A12, <app>).
+    static std::uint32_t native_document_app_uid(const std::uint32_t uids[3]) {
+        if ((uids[0] != 0x10000037) && (uids[0] != 0x10000050)) {
+            return 0;
+        }
+        if ((uids[1] != 0x1000006D) && (uids[1] != 0x10003A12)) {
+            return 0;
+        }
+        return uids[2];
+    }
+
+    static const char NATIVE_DOCUMENT_TYPE_PREFIX[] = "x-epoc/x-app";
+
+    static std::string native_document_data_type(const std::uint32_t app_uid) {
+        return std::string(NATIVE_DOCUMENT_TYPE_PREFIX) + std::to_string(app_uid);
+    }
+
+    static std::string lowered(std::string text) {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        return text;
+    }
+
     epoc::uid find_data_type_handler(const std::vector<apa_app_registry> &registries,
-        const std::string &mime_type, epoc::uid native_uid) {
+        const std::string &mime_type_any_case, epoc::uid native_uid) {
+        // TDataType compares folded: rversit.mdl says "text/X-vCalendar", the viewer "text/x-vcalendar".
+        const std::string mime_type = lowered(mime_type_any_case);
         epoc::uid result = 0;
         std::int32_t highest_priority = -32768;
         for (const auto &registry : registries) {
             for (const auto &type : registry.data_types) {
                 std::int32_t priority = type.priority_;
-                if (type.type_ != mime_type) {
-                    if (!matches_data_type(mime_type, type.type_) && !matches_data_type(type.type_, mime_type)) {
+                const std::string handled = lowered(type.type_);
+                if (handled != mime_type) {
+                    if (!matches_data_type(mime_type, handled) && !matches_data_type(handled, mime_type)) {
                         continue;
                     }
                     // AppArc lowers wildcard matches by one, except system-priority handlers.
@@ -1259,8 +1407,39 @@ namespace eka2l1 {
             return;
         }
         const std::string mime_type(type->data_type.data, type->data_type.get_length());
-        const epoc::uid uid = find_data_type_handler(regs, mime_type, type->uid);
+        const epoc::uid uid = app_for_data_type(mime_type, type->uid);
         ctx.complete(ctx.write_data_to_descriptor_argument(1, uid) ? epoc::error_none : epoc::error_argument);
+    }
+
+    epoc::uid applist_server::app_for_data_type(const std::string &mime_type, const epoc::uid native_uid) {
+        // TDataType(TUid): the native type names its own application, when that application is here.
+        if (mime_type.compare(0, sizeof(NATIVE_DOCUMENT_TYPE_PREFIX) - 1, NATIVE_DOCUMENT_TYPE_PREFIX) == 0) {
+            const std::uint32_t app_uid = static_cast<std::uint32_t>(
+                std::strtoul(mime_type.c_str() + sizeof(NATIVE_DOCUMENT_TYPE_PREFIX) - 1, nullptr, 10));
+            if (app_uid && get_registration(app_uid)) {
+                return app_uid;
+            }
+        }
+        return find_data_type_handler(regs, mime_type, native_uid);
+    }
+
+    epoc::uid applist_server::app_for_document(const std::u16string &path, std::string &mime, epoc::uid &type_uid) {
+        mime.clear();
+        type_uid = 0;
+
+        symfile f = sys->get_io_system()->open_file(path, READ_MODE | BIN_MODE);
+        if (f) {
+            ro_file_stream stream(f.get());
+            data_recog_result recog = recognize_data_impl(stream, path);
+            mime = recog.type_.type_name_.to_std_string(nullptr);
+            type_uid = recog.type_.uid_;
+            f->close();
+        } else {
+            const std::u16string ext = eka2l1::path_extension(path);
+            mime = ext.empty() ? std::string() : recognize_by_extension(ext);
+        }
+
+        return mime.empty() ? 0 : app_for_data_type(mime, 0);
     }
 
     void applist_server::get_app_for_document_impl(service::ipc_context &ctx, const std::u16string &path, const int result_arg) {
@@ -1271,26 +1450,17 @@ namespace eka2l1 {
         config::state *conf = kern->get_config();
 
         if (conf && conf->mime_detection) {
-            // Recognise the document as RecognizeData would: its first bytes, then its name.
-            // Series 80's Images, Music player and RealPlayer list a folder by asking this for
-            // every file and keep only the ones whose MIME type they handle; an extension
-            // echoed back as the type ("JPG") matched nothing, so they listed no files at all.
+            // Recognise the document as AppForDocumentL does: a native document by its UIDs, anything
+            // else by its first bytes, then its name. Series 80's Images, Music player and RealPlayer
+            // list a folder by asking this for every file and keep only the ones whose MIME type they
+            // handle; an extension echoed back as the type ("JPG") matched nothing, so they listed none.
             std::string mime;
-            symfile f = sys->get_io_system()->open_file(path, READ_MODE | BIN_MODE);
-
-            if (f) {
-                ro_file_stream stream(f.get());
-                data_recog_result recog = recognize_data_impl(stream, path);
-                mime = recog.type_.type_name_.to_std_string(nullptr);
-                f->close();
-            } else {
-                const std::u16string ext = eka2l1::path_extension(path);
-                mime = ext.empty() ? std::string() : recognize_by_extension(ext);
-            }
+            epoc::uid type_uid = 0;
+            app.uid = app_for_document(path, mime, type_uid);
 
             if (!mime.empty()) {
                 app.data_type.data_type.assign(nullptr, mime);
-                app.uid = find_data_type_handler(regs, mime, 0);
+                app.data_type.uid = type_uid;
             }
 
             LOG_TRACE(SERVICE_APPLIST, "AppList::AppForDocument {}: {} -> 0x{:X}", common::ucs2_to_utf8(path), mime, app.uid);
@@ -1348,6 +1518,15 @@ namespace eka2l1 {
             { u".3gp", "video/3gpp" }, { u".3g2", "video/3gpp2" }, { u".mp4", "video/mp4" },
             { u".rm", "application/vnd.rn-realmedia" }, { u".rv", "video/vnd.rn-realvideo" },
             { u".ra", "audio/x-pn-realaudio" }, { u".ram", "audio/x-pn-realaudio" },
+            // The office and organiser formats, named as the ROM's own recognisers name them
+            // (recoffice.mdl, rversit.mdl, rectxt.mdl): Sheet's Excel import converter
+            // (xl97reader.cnf) takes "application/msexcel" only, not "application/vnd.ms-excel".
+            { u".txt", "text/plain" }, { u".doc", "application/msword" },
+            { u".xls", "application/msexcel" }, { u".ppt", "application/vnd.ms-powerpoint" },
+            { u".pps", "application/vnd.ms-powerpoint" },
+            { u".vcs", "text/X-vCalendar" }, { u".ics", "text/X-vCalendar" }, { u".vcf", "text/X-vCard" },
+            { u".sis", "application/vnd.symbian.install" }, { u".jar", "application/java-archive" },
+            { u".jad", "text/vnd.sun.j2me.app-descriptor" },
         };
 
         for (const auto &[ext, type] : table) {
@@ -1410,6 +1589,29 @@ namespace eka2l1 {
 
         std::uint8_t magic8[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
         stream.read(magic8, 8);
+
+        {
+            std::uint32_t uids[3] = { 0, 0, 0 };
+            std::memcpy(&uids[0], magic4, 4);
+            std::memcpy(&uids[1], magic8, 8);
+
+            // A native Symbian document (Documents, Sheet, Presentations, a Desk note): a file store whose
+            // UID2 is KUidAppDllDoc names its application in UID3. AppArc types it TDataType(TUid), which
+            // is "x-epoc/x-app<decimal UID>" with the UID itself in iUid.
+            if (const std::uint32_t app_uid = native_document_app_uid(uids)) {
+                result.type_.type_name_.assign(nullptr, native_document_data_type(app_uid));
+                result.type_.uid_ = app_uid;
+                result.confidence_rating_ = data_recognition_confidence_certain;
+                return result;
+            }
+
+            // A multi-bitmap file (KMultiBitmapFileImageUid 0x10000042 in a direct file store).
+            if ((uids[0] == 0x10000037) && (uids[1] == 0x10000042)) {
+                result.type_.type_name_.assign(nullptr, "image/x-epoc-mbm");
+                result.confidence_rating_ = data_recognition_confidence_certain;
+                return result;
+            }
+        }
 
         // RIFF size occupies bytes 4-7, followed by the WAVE form type.
         if ((memcmp(magic4, "RIFF", 4) == 0) && (memcmp(magic8 + 4, "WAVE", 4) == 0)) {
@@ -1476,6 +1678,31 @@ namespace eka2l1 {
                 result.type_.type_name_.assign(nullptr, by_name);
                 result.confidence_rating_ = data_recognition_confidence_possible + 1;
                 return result;
+            }
+        }
+
+        // Plain text, as the ROM's text recogniser finds it: the first bytes hold no control
+        // characters beyond tab, CR, LF and form feed (bytes from 0x80 on are Latin-1 or UTF-8).
+        {
+            std::uint8_t head[256];
+            stream.seek(0, common::seek_where::beg);
+            const std::uint64_t got = stream.read(head, sizeof(head));
+
+            if (got > 0) {
+                bool text = true;
+                for (std::uint64_t i = 0; i < got; i++) {
+                    const std::uint8_t c = head[i];
+                    if ((c < 0x20) && (c != '\t') && (c != '\r') && (c != '\n') && (c != 0x0C)) {
+                        text = false;
+                        break;
+                    }
+                }
+
+                if (text) {
+                    result.type_.type_name_.assign(nullptr, "text/plain");
+                    result.confidence_rating_ = data_recognition_confidence_possible + 1;
+                    return result;
+                }
             }
         }
 
@@ -1754,6 +1981,47 @@ namespace eka2l1 {
 
         case applist_request_s60v2_app_for_document:
             serv->get_app_for_document_s60v2(*ctx);
+            break;
+
+        case applist_request_s60v2_recognize_data:
+            serv->recognize_data_s60v2(*ctx);
+            break;
+
+        case applist_request_s60v2_recognize_specific_data:
+            serv->recognize_specific_data_s60v2(*ctx);
+            break;
+
+        case applist_request_s60v2_app_for_data_type:
+            serv->get_app_for_data_type_s60v2(*ctx);
+            break;
+
+        case applist_request_s60v2_start_document:
+            serv->start_document_s60v2(*ctx);
+            break;
+
+        case applist_request_s60v2_start_document_by_data_type:
+            serv->start_document_by_data_type_s60v2(*ctx);
+            break;
+
+        case applist_request_s60v2_get_confidence:
+            // TIpcArgs(&TPckg<TInt>)
+            ctx->write_data_to_descriptor_argument<std::int32_t>(0, serv->accepted_confidence_);
+            ctx->complete(epoc::error_none);
+            break;
+
+        case applist_request_s60v2_set_accepted_confidence:
+            serv->accepted_confidence_ = ctx->get_argument_value<std::int32_t>(0).value_or(0);
+            ctx->complete(epoc::error_none);
+            break;
+
+        case applist_request_s60v2_get_buf_size:
+            // The size is the completion code.
+            ctx->complete(serv->max_data_buf_size_);
+            break;
+
+        case applist_request_s60v2_set_buf_size:
+            serv->max_data_buf_size_ = ctx->get_argument_value<std::int32_t>(0).value_or(serv->max_data_buf_size_);
+            ctx->complete(epoc::error_none);
             break;
 
         case applist_request_s60v2_is_program:

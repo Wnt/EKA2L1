@@ -65,3 +65,10 @@ TEST_CASE("app_for_data_type_matches_apparc_wildcard_priorities", "applist") {
     REQUIRE(find_data_type_handler({handler(7, {{0, "application/*+xml"}})}, "application/atom+xml") == 7);
     REQUIRE(find_data_type_handler({handler(7, {{0, "application/*+xml"}})}, "application/atomxml") == 0);
 }
+
+TEST_CASE("app_for_data_type_compares_types_folded", "applist") {
+    // rversit.mdl names "text/X-vCalendar"; the 9300's calendar viewer declares "text/x-vcalendar".
+    const std::vector<apa_app_registry> apps = { handler(0x10008B78, {{10000, "text/x-vcalendar"}}) };
+    REQUIRE(find_data_type_handler(apps, "text/X-vCalendar") == 0x10008B78);
+    REQUIRE(find_data_type_handler({handler(9, {{0, "Image/*"}})}, "image/png") == 9);
+}

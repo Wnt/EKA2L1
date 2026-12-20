@@ -233,6 +233,10 @@ namespace eka2l1 {
         std::uint32_t flags{ 0 };
         std::uint32_t avail_drives_{ 0 };
 
+        // RApaLsSession::SetAcceptedConfidence / SetMaxDataBufSize (7.0s ops 20 and 22), read back by 19 and 21.
+        std::int32_t accepted_confidence_{ 0 };
+        std::int32_t max_data_buf_size_{ 256 };
+
         std::vector<std::size_t> poll_events_;
         std::size_t drive_change_handle_{ 0 };
 
@@ -330,6 +334,30 @@ namespace eka2l1 {
         // Symbian 7.0s StartDocument/CreateDocument(const TDesC& aFileName, TUid aAppUid, TThreadId&):
         // TIpcArgs(&aFileName, aAppUid, &TPckg<TThreadId>); the launch type is not sent.
         void start_document_by_uid_s60v2(service::ipc_context &ctx, const bool create);
+        // Symbian 7.0s StartDocument(const TDesC& aFileName, TThreadId&): TIpcArgs(&aFileName, 0, &TPckg<TThreadId>),
+        // the application found as AppForDocument finds it (File manager's Open sends this).
+        void start_document_s60v2(service::ipc_context &ctx);
+        // Symbian 7.0s StartDocument(const TDesC&, const TDataType&, TThreadId&):
+        // TIpcArgs(&aFileName, &TPckgC<TDataType>, &TPckg<TThreadId>).
+        void start_document_by_data_type_s60v2(service::ipc_context &ctx);
+        // Symbian 7.0s RecognizeData(const TDesC& aName, const TDesC8& aBuffer, TDataRecognitionResult&):
+        // TIpcArgs(&aName, &aBuffer, &TPckg<TDataRecognitionResult>).
+        void recognize_data_s60v2(service::ipc_context &ctx);
+        // Symbian 7.0s RecognizeSpecificData(aName, aBuffer, const TDataType&, TBool& aResult):
+        // TIpcArgs(&aName, &aBuffer, &TPckgC<TDataType>); the TBool is the completion code.
+        void recognize_specific_data_s60v2(service::ipc_context &ctx);
+        // Symbian 7.0s AppForDataType(const TDataType&, TUid&): TIpcArgs(&TPckgC<TDataType>); the UID is the
+        // completion code.
+        void get_app_for_data_type_s60v2(service::ipc_context &ctx);
+        // The application and the data type of a document, as AppArc's AppForDocumentL finds them: a native
+        // Symbian document (a file store whose UID2 is KUidAppDllDoc) names its application in UID3, anything
+        // else is recognised by its content and name and handed to the data type's handler. 0 = none.
+        epoc::uid app_for_document(const std::u16string &path, std::string &mime, epoc::uid &type_uid);
+        // The handler of a data type; "x-epoc/x-app<UID>" names its own application when it is installed.
+        epoc::uid app_for_data_type(const std::string &mime_type, const epoc::uid native_uid);
+        // Launch the application for a document with EApaCommandOpen; writes the thread id to arg 2.
+        void open_document_with(service::ipc_context &ctx, const std::u16string &path, const epoc::uid app_uid,
+            const char *op_name);
         void embed_count(service::ipc_context &ctx);
         void is_program(service::ipc_context &ctx);
         void get_preferred_buf_size(service::ipc_context &ctx);
