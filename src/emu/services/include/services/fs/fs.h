@@ -203,9 +203,10 @@ namespace eka2l1 {
 
         bool is_file_opened_here(const std::u16string &path);
 
+        // TNotifyType (f32file.h): ENotifyEntry is zero and ENotifyAll one.
         enum class notify_type {
-            entry = 1,
-            all = 2,
+            entry = 0,
+            all = 1,
             file = 4,
             dir = 8,
             attrib = 0x10,
@@ -223,7 +224,9 @@ namespace eka2l1 {
         epoc::notify_info dismount_notify_;
         epoc::notify_info disk_space_notify_;
 
-        void notify(const utf16_str &entry, const notify_type type);
+        // Completes the NotifyChange(Ex) waiters of this session that the change at the path concerns.
+        // change_mask: NOTIFY_CHANGE_ENTRY and/or the notify_type bits of the change.
+        void notify(const std::u16string &path, const int change_mask);
         bool should_notify_failures;
     };
 
@@ -314,6 +317,9 @@ namespace eka2l1 {
         void decrement_use(const kernel::uid pr_uid);
     };
 
+    // An entry was made, removed or renamed (ENotifyEntry has no bit of its own: it is zero).
+    static constexpr int NOTIFY_CHANGE_ENTRY = 0x100;
+
     class fs_server : public service::typical_server {
         friend struct fs_server_client;
         friend struct fs_node;
@@ -341,6 +347,10 @@ namespace eka2l1 {
 
     public:
         explicit fs_server(system *sys);
+
+        // An entry at the (absolute) path was made, removed, renamed or had its attributes set:
+        // tell every session's change waiters (change_mask as fs_server_client::notify takes it).
+        void notify_entry_changed(const std::u16string &path, const int change_mask);
         ~fs_server() override;
 
         service::uid get_owner_secure_uid() const override {

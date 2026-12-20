@@ -260,6 +260,49 @@ namespace eka2l1 {
             }
         }
 
+        // RFs::NotifyChange(Ex) waiters hear about entries made, removed or renamed. Nothing completed
+        // them before, so the 9300's File manager kept a folder listing from before a document was
+        // saved until it was restarted. The path is taken before the handler runs; a failed
+        // operation only costs the waiter a re-read.
+        std::optional<std::u16string> changed_path;
+        int change_mask = 0;
+
+        switch (ctx->msg->function & 0xFF) {
+        case epoc::fs_msg_file_create:
+        case epoc::fs_msg_file_replace:
+        case epoc::fs_msg_file_temp:
+        case epoc::fs_msg_file_rename:
+        case epoc::fs_msg_delete:
+        case epoc::fs_msg_rename:
+        case epoc::fs_msg_replace:
+            changed_path = ctx->get_argument_value<std::u16string>(0);
+            change_mask = NOTIFY_CHANGE_ENTRY | static_cast<int>(notify_type::file);
+            break;
+
+        case epoc::fs_msg_mkdir:
+        case epoc::fs_msg_rmdir:
+            changed_path = ctx->get_argument_value<std::u16string>(0);
+            change_mask = NOTIFY_CHANGE_ENTRY | static_cast<int>(notify_type::dir);
+
+            // Apps call MkDirAll on a file's own name to be sure its folder is there; a folder
+            // that already exists changes nothing and must not wake anyone.
+            if (changed_path.has_value() && (ctx->msg->function & 0xFF) == epoc::fs_msg_mkdir) {
+                const std::u16string dir = eka2l1::file_directory(get_full_symbian_path(ss_path, changed_path.value()));
+                if (ctx->sys->get_io_system()->exist(dir)) {
+                    changed_path.reset();
+                }
+            }
+            break;
+
+        case epoc::fs_msg_set_entry:
+            changed_path = ctx->get_argument_value<std::u16string>(0);
+            change_mask = static_cast<int>(notify_type::attrib);
+            break;
+
+        default:
+            break;
+        }
+
         switch (ctx->msg->function & 0xFF) {
 // For debug purpose, uncomment the log
 #define HANDLE_CLIENT_IPC(name, op, debug_func_str)                    \
@@ -370,6 +413,45 @@ namespace eka2l1 {
         }
 
 #undef HANDLE_CLIENT_IPC
+        }
+
+        if (changed_path.has_value() && change_mask) {
+            server<fs_server>()->notify_entry_changed(get_full_symbian_path(ss_path, changed_path.value()), change_mask);
+        }
+    }
+
+    void fs_server::notify_entry_changed(const std::u16string &path, const int change_mask) {
+        for (auto &[uid, session] : sessions) {
+            reinterpret_cast<fs_server_client *>(session.get())->notify(path, change_mask);
+        }
+    }
+
+    void fs_server_client::notify(const std::u16string &path, const int change_mask) {
+        const std::string path_utf8 = common::ucs2_to_utf8(path);
+
+        for (auto it = notify_entries.begin(); it != notify_entries.end();) {
+            // ENotifyAll hears everything, ENotifyEntry an entry made, removed or renamed, the
+            // others their own kind of change.
+            bool kind = false;
+            switch (it->type) {
+            case notify_type::all:
+                kind = true;
+                break;
+            case notify_type::entry:
+                kind = (change_mask & NOTIFY_CHANGE_ENTRY) != 0;
+                break;
+            default:
+                kind = (static_cast<int>(it->type) & change_mask) != 0;
+                break;
+            }
+
+            if (kind && std::regex_match(path_utf8, it->match_pattern)) {
+                LOG_TRACE(SERVICE_EFSRV, "Change at {} completes a notify request of type 0x{:X}", path_utf8, static_cast<int>(it->type));
+                it->info.complete(epoc::error_none);
+                it = notify_entries.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
 
@@ -689,6 +771,7 @@ namespace eka2l1 {
         }
 
         notify_entries.push_back(entry);
+        LOG_TRACE(SERVICE_EFSRV, "Notify requested, type 0x{:X}", static_cast<int>(entry.type));
     }
 
     void fs_server_client::notify_change_ex(service::ipc_context *ctx) {
@@ -701,7 +784,12 @@ namespace eka2l1 {
         }
 
         notify_entry entry;
-        entry.match_pattern = common::wildcard_to_regex_string(common::ucs2_to_utf8(*wildcard_match));
+        // A folder name ("C:\My files\") means anything in that folder; names compare folded.
+        std::string wildcard_utf8 = common::ucs2_to_utf8(*wildcard_match);
+        if (!wildcard_utf8.empty() && (wildcard_utf8.back() == '\\')) {
+            wildcard_utf8 += '*';
+        }
+        entry.match_pattern = std::regex(common::wildcard_to_regex_string(wildcard_utf8), std::regex::icase);
         entry.type = static_cast<notify_type>(*ctx->get_argument_value<std::int32_t>(0));
         entry.info = epoc::notify_info(ctx->msg->request_sts, ctx->msg->own_thr);
 
