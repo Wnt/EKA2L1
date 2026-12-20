@@ -29,6 +29,7 @@
 #include <utils/des.h>
 
 #include <functional>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -256,9 +257,24 @@ namespace eka2l1::epoc::internet {
 
         /// Async data send parameters
         uv_buf_t send_buf_;
+
+        // The bytes of the Write/Send in flight, copied when the request arrives: the guest's
+        // descriptor is not ours to read from the looper thread later (the 9300's HP Mobile
+        // Printing driver reached the printer as 8192 NUL bytes that way).
+        std::vector<char> send_copy_;
+
+        // Cleared by close_down(): a TCP write still in flight when the guest closes keeps going
+        // (the close is a graceful shutdown) and its completion must not reach a dead socket.
+        std::shared_ptr<std::atomic<inet_socket *>> self_;
         sockaddr_in6 send_dest_;
 
         void close_down();
+
+    public:
+        // The completion of a TCP write this socket started (called on the looper thread).
+        void write_done(void *write, const int status);
+
+    private:
         void handle_connect_done_error_code(const int error_code);
         std::size_t retrieve_next_interface_info(std::uint8_t *buffer, const std::size_t avail_size);
         void create_frequent_tcp_tasks();

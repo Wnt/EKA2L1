@@ -162,7 +162,8 @@ namespace eka2l1::epoc::internet {
         , receive_done_cb_(nullptr)
         , broadcast_translate_cached_(false)
         , socket_accepted_hook_(nullptr)
-        , looper_(papa->get_looper()) {
+        , looper_(papa->get_looper())
+        , self_(std::make_shared<std::atomic<inet_socket *>>(this)) {
         create_frequent_common_tasks();
     }
 
@@ -180,13 +181,25 @@ namespace eka2l1::epoc::internet {
 
         if (opaque_handle_) {
             if (protocol_ == INET_TCP_PROTOCOL_ID) {
+                // RSocket::Close is an orderly close: what the guest wrote is sent, then a FIN. A reset
+                // here threw away whatever still sat in the host send buffer (the tail of a print job)
+                // and broke the LPR handshake. uv_shutdown waits for the queued writes, then the handle
+                // closes; a socket that never connected (or listens) cannot shut down and just closes.
                 looper_->one_shot([opaque_handle_copy = this->opaque_handle_] {
-                    if (uv_tcp_close_reset(reinterpret_cast<uv_tcp_t *>(opaque_handle_copy), [](uv_handle_t *handle) {
-                            delete handle;
-                        })
-                        < 0) {
-                        uv_close(reinterpret_cast<uv_handle_t*>(opaque_handle_copy), [](uv_handle_t *handle) {
-                            delete handle;
+                    uv_stream_t *stream = reinterpret_cast<uv_stream_t *>(opaque_handle_copy);
+                    uv_shutdown_t *shutdown_req = new uv_shutdown_t;
+
+                    const int err = uv_shutdown(shutdown_req, stream, [](uv_shutdown_t *req, int) {
+                        uv_close(reinterpret_cast<uv_handle_t *>(req->handle), [](uv_handle_t *handle) {
+                            delete reinterpret_cast<uv_tcp_t *>(handle);
+                        });
+                        delete req;
+                    });
+
+                    if (err < 0) {
+                        delete shutdown_req;
+                        uv_close(reinterpret_cast<uv_handle_t *>(stream), [](uv_handle_t *handle) {
+                            delete reinterpret_cast<uv_tcp_t *>(handle);
                         });
                     }
                 });
@@ -219,12 +232,10 @@ namespace eka2l1::epoc::internet {
             opaque_send_info_ = nullptr;
         }
 
-        if (opaque_write_info_) {
-            uv_write_t *write = reinterpret_cast<uv_write_t*>(opaque_write_info_);
-            delete write;
-
-            opaque_write_info_ = nullptr;
-        }
+        // A TCP write in flight belongs to libuv until its callback, which frees it; detach it from
+        // this socket instead of freeing it under libuv.
+        self_->store(nullptr);
+        opaque_write_info_ = nullptr;
     }
 
     inet_socket::~inet_socket() {
@@ -882,19 +893,47 @@ namespace eka2l1::epoc::internet {
         }
     }
 
+    namespace {
+        // One TCP write: libuv's request, the bytes it sends and the socket it reports to.
+        struct tcp_write_request {
+            uv_write_t req;
+            std::vector<char> data;
+            std::shared_ptr<std::atomic<inet_socket *>> owner;
+        };
+    }
+
     void inet_socket::tcp_send_impl_async() {
         uv_stream_t *stream = reinterpret_cast<uv_stream_t *>(opaque_handle_);
-        uv_write_t *write = reinterpret_cast<uv_write_t *>(opaque_write_info_);
 
-        int err = uv_write(write, stream, &send_buf_, 1, [](uv_write_t *req, int status) {
-            inet_socket *socket = reinterpret_cast<inet_socket *>(req->data);
-            socket->complete_send_done_info(status);
+        tcp_write_request *write = new tcp_write_request;
+        write->data = std::move(send_copy_);
+        write->owner = self_;
+        send_copy_.clear();
+
+        uv_buf_t buf = uv_buf_init(write->data.data(), static_cast<std::uint32_t>(write->data.size()));
+        opaque_write_info_ = write;
+
+        int err = uv_write(&write->req, stream, &buf, 1, [](uv_write_t *req, int status) {
+            tcp_write_request *write = reinterpret_cast<tcp_write_request *>(req);
+            if (inet_socket *socket = write->owner->load()) {
+                socket->write_done(write, status);
+            }
+            delete write;
         });
 
         if (err < 0) {
-            LOG_ERROR(SERVICE_BLUETOOTH, "Sending TCP packet failed with libuv's error {}", err);
+            LOG_ERROR(SERVICE_INTERNET, "Sending TCP packet failed with libuv's error {}", err);
+            opaque_write_info_ = nullptr;
+            delete write;
             complete_send_done_info(err);
         }
+    }
+
+    void inet_socket::write_done(void *write, const int status) {
+        if (opaque_write_info_ == write) {
+            opaque_write_info_ = nullptr;
+        }
+        complete_send_done_info(status);
     }
 
     void inet_socket::send(const std::uint8_t *data, std::uint32_t data_size, std::uint32_t *sent_size, const epoc::socket::saddress *addr_ptr, std::uint32_t flags, epoc::notify_info &complete_info) {
@@ -952,7 +991,8 @@ namespace eka2l1::epoc::internet {
             *bytes_written_ = data_size;
         }
 
-        send_buf_ = uv_buf_init(const_cast<char*>(reinterpret_cast<const char*>(data)), static_cast<std::uint32_t>(data_size));
+        send_copy_.assign(reinterpret_cast<const char *>(data), reinterpret_cast<const char *>(data) + data_size);
+        send_buf_ = uv_buf_init(send_copy_.data(), static_cast<std::uint32_t>(send_copy_.size()));
         send_done_info_ = complete_info;
 
         if (ip_addr_ptr) {
@@ -967,12 +1007,6 @@ namespace eka2l1::epoc::internet {
             if (!opaque_send_info_) {
                 opaque_send_info_ = new uv_udp_send_t;
                 reinterpret_cast<uv_udp_send_t*>(opaque_send_info_)->data = this;
-            }
-        } else {
-            // Address is not important here.
-            if (!opaque_write_info_) {
-                opaque_write_info_ = new uv_write_t;
-                reinterpret_cast<uv_write_t *>(opaque_write_info_)->data = this;
             }
         }
 

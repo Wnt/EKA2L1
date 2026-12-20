@@ -20,6 +20,7 @@
 #include <services/comm/comm.h>
 #include <system/epoc.h>
 
+#include <kernel/kernel.h>
 #include <kernel/property.h>
 #include <utils/err.h>
 
@@ -56,7 +57,21 @@ namespace eka2l1 {
         : service::typical_session(serv, ss_id, client_version) {
     }
 
+    // RComm::Open (the opcode RComm::Open(RCommServ&, const TDesC&, TCommAccess, TCommRole) sends in the
+    // S80 DP2.0 SDK's C32 export bodies).
+    static constexpr int COMM_OPEN_OPCODE_EKA1 = 7;
+
     void comm_client_session::fetch(service::ipc_context *ctx) {
+        if (server<comm_server>()->get_system()->get_kernel_system()->is_eka1() && (ctx->msg->function == COMM_OPEN_OPCODE_EKA1)) {
+            // No serial, infrared or Bluetooth port reaches anything here. Saying so lets the guest
+            // tell the user ("Unable to open port" on Series 80) instead of writing into a port that
+            // answers KErrNone to everything and loses the data (the 9300 printed to Infrared, its
+            // default connection, with no error and no output).
+            LOG_WARN(SERVICE_ECOMM, "RComm::Open: no communication port is emulated, KErrNotSupported");
+            ctx->complete(epoc::error_not_supported);
+            return;
+        }
+
         LOG_ERROR(SERVICE_ECOMM, "Unimplemented opcode for Comm server 0x{:X}", ctx->msg->function);
         ctx->complete(epoc::error_none);
     }
