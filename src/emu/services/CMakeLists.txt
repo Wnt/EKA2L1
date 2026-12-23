@@ -284,6 +284,7 @@ add_library(epocservs
         src/sms/settings.cpp
         src/socket/agent/genconn.cpp
         src/socket/connection.cpp
+        src/socket/monitor.cpp
         src/socket/netdb.cpp
         src/socket/protocol.cpp
         src/socket/resolver.cpp

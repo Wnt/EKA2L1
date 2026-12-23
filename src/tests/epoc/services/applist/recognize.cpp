@@ -145,3 +145,15 @@ TEST_CASE("recognizer_knows_text_and_the_office_formats", "applist") {
     REQUIRE(type_of(recognize(ole, u"c:\\a.ppt")) == "application/vnd.ms-powerpoint");
     REQUIRE(type_of(recognize(bytes("BEGIN:VCALENDAR\r\n"), u"c:\\a.vcs")) == "text/X-vCalendar");
 }
+
+TEST_CASE("recognizer_types_a_url_by_its_scheme", "applist") {
+    // weburlrec.mdl and msgurlrec.mdl: a Desk link has no file and no data behind it.
+    data_recog_result web = recognize({}, u"http://am.mobile.nokia.com/am");
+    REQUIRE(type_of(web) == "X-Epoc-Url/http");
+    REQUIRE(web.confidence_rating_ == data_recognition_confidence_certain);
+    REQUIRE(applist_server::recognize_url(u"HTTPS://example.com/a.html") == "X-Epoc-Url/https");
+    REQUIRE(applist_server::recognize_url(u"mailto:someone@example.com") == "X-Epoc-Url/mailto");
+    REQUIRE(applist_server::recognize_url(u"c:\\http\\page.html").empty());
+    REQUIRE(applist_server::recognize_url(u"httpx://example.com").empty());
+    REQUIRE(applist_server::recognize_url(u"http").empty());
+}

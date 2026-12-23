@@ -66,6 +66,12 @@ namespace eka2l1::epoc::socket {
         LOG_ERROR(SERVICE_ESOCK, "Unhandled base IOCTL (command={})", command);
     }
 
+    void socket::count_traffic(const std::uint32_t bytes_sent, const std::uint32_t bytes_received) {
+        if (auto carrier = carrier_.lock()) {
+            carrier->count_traffic(bytes_sent, bytes_received);
+        }
+    }
+
     void socket::send(const std::uint8_t *data, const std::uint32_t data_size, std::uint32_t *sent_size, const saddress *addr,
         std::uint32_t flags, epoc::notify_info &complete_info) {
         LOG_ERROR(SERVICE_ESOCK, "Sending data to socket unimplemented!");

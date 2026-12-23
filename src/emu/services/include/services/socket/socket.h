@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 
 #define MAKE_SOCKET_GETOPT_ERROR(error) 0xFFFFFF00ULL - error
 #define IS_SOCKET_GETOPT_ERROR(error) error > 0xFFFFFF00ULL
@@ -31,6 +32,7 @@
 
 namespace eka2l1::epoc::socket {
     struct saddress;
+    struct connection_state;
 
     enum {
         SOCKET_MESSAGE_SIZE_IS_STREAM = 0, ///< Stream socket, message can be of any size
@@ -56,6 +58,12 @@ namespace eka2l1::epoc::socket {
     struct socket {
     public:
         virtual ~socket() = default;
+
+        // The connection the client opened this socket on, which counts the data it carries.
+        std::weak_ptr<connection_state> carrier_;
+
+        // Call with the kernel locked.
+        void count_traffic(const std::uint32_t bytes_sent, const std::uint32_t bytes_received);
 
         /**
          * @brief Get an option available from current socket.

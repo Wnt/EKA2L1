@@ -66,15 +66,99 @@ namespace eka2l1::epoc::socket {
         std::uint32_t max_length;
     };
 
+    // The connection monitoring half of RConnection, laid out as Symbian OS 7.0s' esocksvr.dll and
+    // nifman.dll write it. A TTime is kept as two words: the EKA1 structures are only word aligned.
+    enum interface_change : std::int32_t {
+        interface_change_up = 0,
+        interface_change_down = 1
+    };
+
+    struct interface_notification {
+        connection_info info;
+        std::int32_t state = interface_change_up;
+    };
+
+    // An interface has one sub-connection of its own; 0 names the connection as a whole.
+    static constexpr std::uint32_t SUBCONNECTION_ENTIRE = 0;
+    static constexpr std::uint32_t SUBCONNECTION_ONLY = 1;
+
+    struct subconnection_info {
+        std::uint32_t version = 2;
+        std::uint32_t id = SUBCONNECTION_ONLY;
+        std::uint32_t type = 0;
+        std::uint32_t time_started[2] = { 0, 0 };
+    };
+
+    enum subconnection_event_type : std::uint32_t {
+        subconnection_event_opened = 0,
+        subconnection_event_closed = 1
+    };
+
+    struct subconnection_event {
+        std::uint32_t id = SUBCONNECTION_ENTIRE;
+        std::uint32_t type = subconnection_event_opened;
+        std::uint32_t size = 0;
+        // Only in a closed event.
+        std::uint32_t sent = 0;
+        std::uint32_t received = 0;
+        std::uint32_t time_closed[2] = { 0, 0 };
+    };
+
+    static constexpr std::uint32_t SUBCONNECTION_OPENED_EVENT_SIZE = 0x0C;
+    static constexpr std::uint32_t SUBCONNECTION_CLOSED_EVENT_SIZE = 0x1C;
+
+    /**
+     * @brief What every RConnection hears of, attached to an interface or not: interfaces going up
+     *        and down, and the alarms of the requests that wait on time.
+     *
+     * Shared with the connection states and the clients' connections, which may outlive the server's
+     * registry when the emulator shuts down.
+     */
+    class connection_monitor {
+        std::map<const void *, std::function<void(const interface_notification &)>> observers_;
+        std::map<std::uint64_t, std::function<void()>> alarms_;
+        std::uint64_t next_alarm_ = 0;
+
+    public:
+        // Asks the emulated timer to call fire() with the alarm's number after some microseconds.
+        std::function<void(std::int64_t, std::uint64_t)> schedule;
+
+        void observe(const void *owner, std::function<void(const interface_notification &)> callback);
+        void forget(const void *owner);
+        void notify(const connection_info &info, interface_change change);
+
+        std::uint64_t set_alarm(std::int64_t microseconds, std::function<void()> callback);
+        void cancel_alarm(std::uint64_t alarm);
+        void fire(std::uint64_t alarm);
+    };
+
     struct connection_state {
         connection_info info;
         bool active = false;
         std::int32_t stage = 0;
         std::map<const void *, std::function<void(std::int32_t)>> observers;
 
+        std::uint64_t time_started = 0;
+        std::uint32_t sent = 0;
+        std::uint32_t received = 0;
+        std::map<const void *, std::function<void()>> traffic_observers;
+        std::weak_ptr<connection_monitor> monitor;
+
         ~connection_state();
         void advance(std::int32_t new_stage);
+
+        // Data carried for the sockets opened on this connection. Call with the kernel locked.
+        void count_traffic(std::uint32_t bytes_sent, std::uint32_t bytes_received);
     };
+
+    /**
+     * @brief When a DataSent/DataReceivedNotificationRequest is due.
+     *
+     * @param threshold     Bytes from now on, or 0 when the client gives the absolute volume.
+     * @param absolute      The volume the client passed in its buffer.
+     * @param total         The volume carried so far.
+     */
+    std::uint32_t data_volume_target(std::uint32_t threshold, std::uint32_t absolute, std::uint32_t total);
 
     struct connection_reference {
         std::u16string name;
@@ -89,8 +173,11 @@ namespace eka2l1::epoc::socket {
         std::vector<std::weak_ptr<connection_state>> states_;
         std::map<std::u16string, std::weak_ptr<connection_reference>> references_;
         std::uint64_t next_reference_ = 0;
+        std::shared_ptr<connection_monitor> monitor_ = std::make_shared<connection_monitor>();
 
     public:
+        const std::shared_ptr<connection_monitor> &monitor() const { return monitor_; }
+
         std::shared_ptr<connection_state> create();
         std::shared_ptr<connection_state> find(const connection_info &info);
         std::vector<connection_info> enumerate();

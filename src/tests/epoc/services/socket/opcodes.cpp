@@ -19,6 +19,7 @@
 
 #include <catch2/catch.hpp>
 #include <cstddef>
+#include <vector>
 
 #include <services/socket/server.h>
 #include <utils/err.h>
@@ -260,4 +261,77 @@ TEST_CASE("legacy_socket_shutdown_sits_between_close_and_the_cancel_run", "socke
     REQUIRE(socket_so_close == 0x1D);
     REQUIRE(socket_so_cancel_recv == 0x20);
     REQUIRE(socket_so_shutdown == 0x1E);
+}
+
+TEST_CASE("RConnection monitoring keeps the 7.0s client ABI", "[internet][connection]") {
+    // Function numbers in the exports of the Nokia 9300 ROM's esock.dll.
+    REQUIRE(socket_cn_all_interface_notification == 85);
+    REQUIRE(socket_cn_enumerate_subconnections == 91);
+    REQUIRE(socket_cn_get_subconnection_info == 92);
+    REQUIRE(socket_cn_all_subconnection_notification == 93);
+    REQUIRE(socket_cn_data_transferred == 95);
+    REQUIRE(socket_cn_data_sent_notification == 97);
+    REQUIRE(socket_cn_data_received_notification == 99);
+    REQUIRE(socket_cn_is_connection_active == 101);
+    REQUIRE(offsetof(epoc::socket::interface_notification, state) == 12);
+    REQUIRE(offsetof(epoc::socket::subconnection_info, time_started) == 12);
+    REQUIRE(offsetof(epoc::socket::subconnection_event, received) == 16);
+    REQUIRE(offsetof(epoc::socket::subconnection_event, time_closed) == 20);
+}
+
+TEST_CASE("Interface observers hear each change once, and nothing before one", "[internet][connection]") {
+    epoc::socket::connection_registry registry;
+    std::vector<epoc::socket::interface_notification> heard;
+    const int owner = 0;
+    registry.monitor()->observe(&owner, [&](const auto &event) { heard.push_back(event); });
+
+    auto state = registry.create();
+    state->info = { 1, 7, 3 };
+    REQUIRE(heard.empty());
+    state->advance(epoc::socket::conn_progress_connection_opened);
+    state->advance(epoc::socket::conn_progress_link_layer_open);
+    REQUIRE(heard.size() == 1);
+    REQUIRE(heard[0].state == epoc::socket::interface_change_up);
+    REQUIRE(heard[0].info.iap_id == 7);
+    // The last client letting go takes the interface down.
+    state.reset();
+    REQUIRE(heard.size() == 2);
+    REQUIRE(heard[1].state == epoc::socket::interface_change_down);
+
+    registry.monitor()->forget(&owner);
+    registry.create()->advance(epoc::socket::conn_progress_link_layer_open);
+    REQUIRE(heard.size() == 2);
+}
+
+TEST_CASE("A connection counts its traffic and tells its observers", "[internet][connection]") {
+    epoc::socket::connection_registry registry;
+    auto state = registry.create();
+    int told = 0;
+    state->traffic_observers[&told] = [&]() { told++; };
+    state->count_traffic(100, 0);
+    state->count_traffic(20, 4000);
+    REQUIRE(state->sent == 120);
+    REQUIRE(state->received == 4000);
+    REQUIRE(told == 2);
+    // A threshold counts from now; without one the client names the volume itself.
+    REQUIRE(epoc::socket::data_volume_target(50, 9, 120) == 170);
+    REQUIRE(epoc::socket::data_volume_target(0, 9, 120) == 9);
+}
+
+TEST_CASE("Monitor alarms fire once, and not after a cancel", "[internet][connection]") {
+    epoc::socket::connection_monitor monitor;
+    std::vector<std::uint64_t> scheduled;
+    monitor.schedule = [&](std::int64_t microseconds, std::uint64_t alarm) {
+        REQUIRE(microseconds == 5000000);
+        scheduled.push_back(alarm);
+    };
+    int fired = 0;
+    const auto first = monitor.set_alarm(5000000, [&]() { fired++; });
+    const auto second = monitor.set_alarm(5000000, [&]() { fired++; });
+    REQUIRE(scheduled == std::vector<std::uint64_t>{ first, second });
+    monitor.cancel_alarm(second);
+    monitor.fire(first);
+    monitor.fire(first);
+    monitor.fire(second);
+    REQUIRE(fired == 1);
 }

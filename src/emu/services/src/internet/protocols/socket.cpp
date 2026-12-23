@@ -646,6 +646,7 @@ namespace eka2l1::epoc::internet {
 
         accept_socket_ptr_->accept_server_ = nullptr;
         accept_socket_ptr_->create_frequent_tcp_tasks();
+        accept_socket_ptr_->carrier_ = carrier_;
 
         {
             const std::lock_guard<std::mutex> guard(hook_lock_);
@@ -736,6 +737,7 @@ namespace eka2l1::epoc::internet {
         }
 
         accept_socket_ptr_->create_frequent_tcp_tasks();
+        accept_socket_ptr_->carrier_ = carrier_;
 
         {
             const std::lock_guard<std::mutex> guard(hook_lock_);
@@ -846,6 +848,7 @@ namespace eka2l1::epoc::internet {
             LOG_ERROR(SERVICE_INTERNET, "Send failed with UV error code {}, please handle it!", err);
             send_done_info_.complete(epoc::error_general);
         } else {
+            count_traffic(static_cast<std::uint32_t>(send_buf_.len), 0);
             send_done_info_.complete(epoc::error_none);
         }
 
@@ -1067,6 +1070,10 @@ namespace eka2l1::epoc::internet {
         }
 
         kern->lock();
+        if (bytes_read_arg > 0) {
+            count_traffic(0, static_cast<std::uint32_t>(bytes_read_arg));
+        }
+
         // Just complete now!
         if (!recv_done_info_.empty()) {
             recv_done_info_.complete(error_code);
@@ -1086,6 +1093,12 @@ namespace eka2l1::epoc::internet {
 
         if (!recv_done_info_.empty()) {
             kern = recv_done_info_.requester->get_kernel_object_owner();
+        }
+
+        if (kern && (bytes_read_arg > 0)) {
+            kern->lock();
+            count_traffic(0, static_cast<std::uint32_t>(bytes_read_arg));
+            kern->unlock();
         }
 
         int error_code = epoc::error_none;

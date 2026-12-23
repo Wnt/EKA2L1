@@ -45,6 +45,21 @@ namespace eka2l1 {
 
         epoc::internet::add_internet_stack_protocols(this, kern->is_eka1());
         epoc::sms::add_sms_stack_protocols(this, kern->is_eka1());
+
+        const auto &monitor = connections_.monitor();
+        const std::weak_ptr<epoc::socket::connection_monitor> weak_monitor = monitor;
+        ntimer *timing = kern->get_ntimer();
+        const int alarm_evt = timing->register_event("ESockConnectionAlarm",
+            [kernel = kern, weak_monitor](std::uint64_t alarm, int) {
+                if (auto target = weak_monitor.lock()) {
+                    kernel->lock();
+                    target->fire(alarm);
+                    kernel->unlock();
+                }
+            });
+        monitor->schedule = [timing, alarm_evt](std::int64_t microseconds, std::uint64_t alarm) {
+            timing->schedule_event(microseconds, alarm_evt, alarm);
+        };
     }
 
     void socket_server::connect(service::ipc_context &context) {
@@ -514,6 +529,12 @@ namespace eka2l1 {
             ctx->complete(epoc::error_not_supported);
 
             return;
+        }
+
+        // RSocket::Open passes the RConnection's subsession handle in the open information
+        if (socket_subsession_instance *inst = subsessions_.get(open_info->handle_);
+            inst && *inst && ((*inst)->type() == epoc::socket::socket_subsession_type_connection)) {
+            sock_impl->carrier_ = static_cast<epoc::socket::socket_connection_proxy *>(inst->get())->state();
         }
 
         // Create new session

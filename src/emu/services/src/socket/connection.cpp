@@ -40,6 +40,7 @@ namespace eka2l1::epoc::socket {
     }
 
     void connection_state::advance(std::int32_t new_stage) {
+        const bool was_active = active;
         stage = new_stage;
         active = new_stage == conn_progress_connection_opened || new_stage == conn_progress_link_layer_open;
         const auto callbacks = observers;
@@ -48,12 +49,18 @@ namespace eka2l1::epoc::socket {
                 callback(new_stage);
             }
         }
+        if (active != was_active) {
+            if (auto hub = monitor.lock()) {
+                hub->notify(info, active ? interface_change_up : interface_change_down);
+            }
+        }
     }
 
     std::shared_ptr<connection_state> connection_registry::create() {
         states_.erase(std::remove_if(states_.begin(), states_.end(),
             [](const auto &state) { return state.expired(); }), states_.end());
         auto state = std::make_shared<connection_state>();
+        state->monitor = monitor_;
         states_.push_back(state);
         return state;
     }
@@ -149,24 +156,36 @@ namespace eka2l1::epoc::socket {
         : socket_subsession(parent)
         , conn_(conn)
         , progress_reported_(false) {
-        reference_ = parent_->server<socket_server>()->connections().create_reference();
+        auto &registry = parent_->server<socket_server>()->connections();
+        reference_ = registry.create_reference();
+        monitor_ = registry.monitor();
     }
 
     socket_connection_proxy::~socket_connection_proxy() {
         if (auto state = observed_state_.lock()) {
             state->observers.erase(this);
+            state->traffic_observers.erase(this);
         }
         cancel_progress();
+        cancel_monitoring();
+        monitor_->forget(this);
     }
 
     void socket_connection_proxy::bind_state(const std::shared_ptr<connection_state> &state, bool monitor) {
         if (auto previous = observed_state_.lock()) {
             previous->observers.erase(this);
+            previous->traffic_observers.erase(this);
         }
         observed_state_ = state;
         reference_->state = state;
         state_ = monitor ? nullptr : state;
-        state->observers[this] = [this](std::int32_t stage) { set_progress(stage); };
+        interface_active_ = state->active;
+        // The state outlives its observers' calls, also when its own destructor makes them.
+        state->observers[this] = [this, source = state.get()](std::int32_t stage) {
+            set_progress(stage);
+            interface_changed(*source);
+        };
+        state->traffic_observers[this] = [this, source = state.get()]() { check_data_volumes(*source); };
         set_progress(state->stage);
     }
 
@@ -302,6 +321,7 @@ namespace eka2l1::epoc::socket {
         if (!state) {
             state = registry.create();
             state->info = info;
+            state->time_started = ctx->sys->get_kernel_system()->universal_time();
         }
         bind_state(state);
         if (!state->active) {
@@ -563,6 +583,9 @@ namespace eka2l1::epoc::socket {
                     break;
 
                 default:
+                    if (dispatch_monitoring(ctx)) {
+                        break;
+                    }
                     LOG_ERROR(SERVICE_ESOCK, "Unimplemented socket connection opcode: {}", ctx->msg->function);
                     ctx->complete(epoc::error_none);
 

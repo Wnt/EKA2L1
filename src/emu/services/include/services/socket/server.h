@@ -32,6 +32,7 @@
 
 #include <utils/des.h>
 
+#include <deque>
 #include <map>
 #include <memory>
 
@@ -48,6 +49,28 @@ namespace eka2l1 {
             conn_progress progress_{};
             std::unique_ptr<service::ipc_context> progress_request_;
 
+            // Connection monitoring (monitor.cpp). Each request is one the client has outstanding.
+            struct data_volume_request {
+                std::unique_ptr<service::ipc_context> request;
+                std::uint32_t target = 0;
+            };
+
+            std::shared_ptr<connection_monitor> monitor_;
+            bool interface_active_ = false;
+            bool watching_interfaces_ = false;
+            bool watching_subconnections_ = false;
+            std::deque<interface_notification> interface_events_;
+            std::deque<subconnection_event> subconnection_events_;
+            std::unique_ptr<service::ipc_context> interface_request_;
+            std::unique_ptr<service::ipc_context> subconnection_request_;
+            std::unique_ptr<service::ipc_context> service_change_request_;
+            data_volume_request data_sent_;
+            data_volume_request data_received_;
+            std::unique_ptr<service::ipc_context> activity_request_;
+            std::uint64_t activity_alarm_ = 0;
+            std::uint32_t activity_sent_ = 0;
+            std::uint32_t activity_received_ = 0;
+
             void cancel_progress();
             void set_progress(std::int32_t stage);
             void bind_state(const std::shared_ptr<connection_state> &state, bool monitor = false);
@@ -61,6 +84,23 @@ namespace eka2l1 {
             void name(service::ipc_context *ctx);
             void control(service::ipc_context *ctx);
 
+            bool dispatch_monitoring(service::ipc_context *ctx);
+            void cancel_monitoring();
+            void interface_changed(const connection_state &state);
+            void deliver_interface_event();
+            void deliver_subconnection_event();
+            void check_data_volumes(const connection_state &state);
+            void all_interface_notification(service::ipc_context *ctx);
+            void all_subconnection_notification(service::ipc_context *ctx);
+            void enumerate_subconnections(service::ipc_context *ctx);
+            void get_subconnection_info(service::ipc_context *ctx);
+            void data_transferred(service::ipc_context *ctx);
+            void data_volume_notification(service::ipc_context *ctx, bool sent);
+            void is_connection_active(service::ipc_context *ctx);
+            void arm_activity_alarm(const connection_state &state);
+            void check_activity();
+            std::shared_ptr<connection_state> active_state() const;
+
         public:
             explicit socket_connection_proxy(socket_client_session *parent, connection *conn);
             ~socket_connection_proxy() override;
@@ -72,6 +112,11 @@ namespace eka2l1 {
             void dispatch(service::ipc_context *ctx) override;
             void progress_notify(service::ipc_context *ctx);
             std::int32_t clone_from(const std::u16string &name, const security_info &caller);
+
+            // The interface this RConnection is on, if any.
+            std::weak_ptr<connection_state> state() const {
+                return observed_state_;
+            }
 
             socket_subsession_type type() const override {
                 return socket_subsession_type_connection;
@@ -218,6 +263,8 @@ namespace eka2l1 {
         socket_cn_progress_notification = 0x47,
         socket_cn_cancel_progress_notification = 0x48,
         socket_cn_last_progress_error = 0x49,
+        socket_cn_service_change_notification = 0x4A,
+        socket_cn_cancel_service_change_notification = 0x4B,
         socket_cn_get_int_setting = 0x4C,
         socket_cn_get_des_setting = 0x4F,
         socket_cn_get_long_des_setting = 0x50,
@@ -225,6 +272,20 @@ namespace eka2l1 {
         socket_cn_get_connection_info = 0x52,
         socket_cn_control = 0x53,
         socket_cn_attach = 0x54,
+        socket_cn_all_interface_notification = 0x55,
+        socket_cn_cancel_all_interface_notification = 0x56,
+        socket_cn_enumerate_subconnections = 0x5B,
+        socket_cn_get_subconnection_info = 0x5C,
+        socket_cn_all_subconnection_notification = 0x5D,
+        socket_cn_cancel_all_subconnection_notification = 0x5E,
+        socket_cn_data_transferred = 0x5F,
+        socket_cn_cancel_data_transferred = 0x60,
+        socket_cn_data_sent_notification = 0x61,
+        socket_cn_cancel_data_sent_notification = 0x62,
+        socket_cn_data_received_notification = 0x63,
+        socket_cn_cancel_data_received_notification = 0x64,
+        socket_cn_is_connection_active = 0x65,
+        socket_cn_cancel_is_connection_active = 0x66,
         socket_so_open_with_subconnection = 0x71,
         socket_ss_request_optimal_dealer = 0x3EE,
         socket_cm_api_ext_interface_send_receive = 0x3F0

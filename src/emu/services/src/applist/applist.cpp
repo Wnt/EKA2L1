@@ -1427,8 +1427,11 @@ namespace eka2l1 {
         mime.clear();
         type_uid = 0;
 
-        symfile f = sys->get_io_system()->open_file(path, READ_MODE | BIN_MODE);
-        if (f) {
+        symfile f = nullptr;
+        if (!recognize_url(path).empty()) {
+            // A link, not a file (a Desk web shortcut): AppArc still asks the recognisers, by the name.
+            mime = recognize_url(path);
+        } else if ((f = sys->get_io_system()->open_file(path, READ_MODE | BIN_MODE))) {
             ro_file_stream stream(f.get());
             data_recog_result recog = recognize_data_impl(stream, path);
             mime = recog.type_.type_name_.to_std_string(nullptr);
@@ -1505,6 +1508,27 @@ namespace eka2l1 {
         get_app_for_document_impl(ctx, path.value());
     }
 
+    // weburlrec.mdl and msgurlrec.mdl: the scheme of a URL given as the document's name decides its type,
+    // whatever the data; the browser and the message editors register for these types in their AIFs.
+    std::string applist_server::recognize_url(const std::u16string &name) {
+        static const std::pair<const char16_t *, const char *> schemes[] = {
+            { u"http", "X-Epoc-Url/http" }, { u"https", "X-Epoc-Url/https" },
+            { u"mailto", "X-Epoc-Url/mailto" }, { u"fax", "X-Epoc-Url/fax" }, { u"sms", "X-Epoc-Url/sms" },
+        };
+
+        const std::size_t colon = name.find(u':');
+        if (colon != std::u16string::npos) {
+            const std::u16string scheme = name.substr(0, colon);
+            for (const auto &[known, type] : schemes) {
+                if (common::compare_ignore_case(scheme, std::u16string(known)) == 0) {
+                    return type;
+                }
+            }
+        }
+
+        return std::string();
+    }
+
     // The media types the Series 80 ROM's own apps and recognisers name (strings in the RAE-6 ROM).
     std::string applist_server::recognize_by_extension(const std::u16string &extension) {
         static const std::pair<const char16_t *, const char *> table[] = {
@@ -1540,6 +1564,13 @@ namespace eka2l1 {
 
     data_recog_result applist_server::recognize_data_impl(common::ro_stream &stream, const std::u16string &name) {
         data_recog_result result{};
+
+        if (const std::string url_type = recognize_url(name); !url_type.empty()) {
+            result.type_.type_name_.assign(nullptr, url_type);
+            result.confidence_rating_ = data_recognition_confidence_certain;
+            return result;
+        }
+
         const std::u16string extension = eka2l1::path_extension(name);
 
         // Match the S60 web recognizer. It identifies XHTML as text/html; it
