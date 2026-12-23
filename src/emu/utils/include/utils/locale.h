@@ -782,6 +782,18 @@ namespace eka2l1::epoc {
         return loc.universal_time_offset_ + (summer ? 3600 : 0);
     }
 
+    // The locale with the home zone's summer time as it is now. A home without summer time, or whose
+    // offset is not the given zone's (standard time, in seconds), is left alone: the caller's
+    // knowledge of summer time is about that zone only.
+    inline locale locale_with_home_summer_time(locale loc, const std::int32_t zone_offset, const bool summer) {
+        if ((loc.universal_time_offset_ != zone_offset) || (loc.home_daylight_saving_zone_ == daylight_saving_zone_none)) {
+            return loc;
+        }
+        const std::uint32_t home = loc.home_daylight_saving_zone_ | daylight_saving_zone_dst_home;
+        loc.daylight_saving_ = summer ? (loc.daylight_saving_ | loc.home_daylight_saving_zone_) : (loc.daylight_saving_ & ~home);
+        return loc;
+    }
+
 #pragma pack(push, 1)
     struct locale_language {
         epoc::language language;

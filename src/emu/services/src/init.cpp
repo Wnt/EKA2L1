@@ -219,7 +219,7 @@ namespace eka2l1::epoc {
     // a LOCALE.D01. Nothing in the ROM reads it back at boot under the emulator, so load it here,
     // over the default: LOCALE.D<language> first, then LOCALE.D00. Only the TLocale part is taken;
     // the file may be longer (the 7.0s one is 280 bytes).
-    static bool load_persisted_locale(eka2l1::system *sys, const epoc::language lang, epoc::locale &locale) {
+    static bool load_persisted_locale(eka2l1::system *sys, const epoc::language lang, epoc::locale &locale, std::u16string &path) {
         io_system *io = sys->get_io_system();
         if (!io) {
             return false;
@@ -248,6 +248,7 @@ namespace eka2l1::epoc {
             }
 
             locale = loaded;
+            path = common::utf8_to_ucs2(name);
             LOG_INFO(KERNEL, "Locale from {}: country {}, UTC offset {} s, summer time {}, date format {}, time format {}",
                 name, locale.country_code_, locale.universal_time_offset_,
                 epoc::locale_home_on_summer_time(locale) ? "on" : "off",
@@ -256,6 +257,18 @@ namespace eka2l1::epoc {
         }
 
         return false;
+    }
+
+    // Puts the summer-time state of the locale into the persisted file, and nothing else.
+    static void persist_locale_summer_time(eka2l1::system *sys, const std::u16string &path, const epoc::locale &locale) {
+        symfile f = sys->get_io_system()->open_file(path, READ_MODE | WRITE_MODE | BIN_MODE);
+        if (!f) {
+            LOG_WARN(KERNEL, "Cannot update the summer time in {}", common::ucs2_to_utf8(path));
+            return;
+        }
+        f->seek(offsetof(epoc::locale, daylight_saving_), file_seek_mode::beg);
+        f->write_file(&locale.daylight_saving_, sizeof(locale.daylight_saving_), 1);
+        f->close();
     }
 
     // At boot, once the drives are mounted (initialize_system_properties runs before that): the
@@ -272,22 +285,24 @@ namespace eka2l1::epoc {
             return;
         }
 
-        epoc::locale locale = current.value();
-        if (!load_persisted_locale(sys, static_cast<epoc::language>(kern->get_current_language()), locale)) {
+        epoc::locale saved = current.value();
+        std::u16string path;
+        if (!load_persisted_locale(sys, static_cast<epoc::language>(kern->get_current_language()), saved, path)) {
             return;
         }
 
-        // The file keeps the summer-time bits of the day it was saved. The device's world server
-        // flips them at the change-over; under the emulator it only runs once an app starts it.
-        // When the saved home zone is the host's zone (TZ), take today's state from the host, so
-        // a golden saved in summer is right in winter.
+        // The file keeps the summer-time bits of the day it was saved. On the device the Startup
+        // application works them out again from the date and the home city at every boot; under the
+        // emulator it does not run. When the saved home zone is the host's zone (TZ), take today's
+        // state from the host, so a locale saved in summer is right in winter.
         const common::local_time_zone_info tz = common::get_local_time_zone_info(std::time(nullptr));
         const std::int32_t host_zone = tz.offset_seconds - (tz.daylight_saving ? 3600 : 0);
-        const std::uint32_t home = locale.home_daylight_saving_zone_ | epoc::daylight_saving_zone_dst_home;
+        const epoc::locale locale = epoc::locale_with_home_summer_time(saved, host_zone, tz.daylight_saving);
 
-        if ((locale.universal_time_offset_ == host_zone) && (locale.home_daylight_saving_zone_ != epoc::daylight_saving_zone_none)) {
-            locale.daylight_saving_ = tz.daylight_saving ? (locale.daylight_saving_ | locale.home_daylight_saving_zone_)
-                                                         : (locale.daylight_saving_ & ~home);
+        // The ROM's window server reads the file itself as it starts (BaflUtils::InitialiseLocale) and
+        // sets what it finds, so the file has to be right as well.
+        if (locale.daylight_saving_ != saved.daylight_saving_) {
+            persist_locale_summer_time(sys, path, locale);
         }
 
         prop->set<epoc::locale>(locale);

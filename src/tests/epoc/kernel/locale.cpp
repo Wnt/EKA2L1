@@ -20,8 +20,14 @@
 #include <catch2/catch.hpp>
 #include <utils/locale.h>
 
+#include <common/platform.h>
+#include <common/time.h>
+
 #include <cstddef>
+#include <cstdlib>
+#include <ctime>
 #include <cstring>
+#include <string>
 
 using namespace eka2l1;
 
@@ -76,3 +82,54 @@ TEST_CASE("home summer time follows TLocale::QueryHomeHasDaylightSavingOn", "[lo
     loc.daylight_saving_ = epoc::daylight_saving_zone_dst_home;
     REQUIRE(epoc::locale_effective_utc_offset(loc) == -14400);
 }
+
+TEST_CASE("a saved locale takes today's summer time, winter and summer", "[locale]") {
+    epoc::locale saved{};
+    std::memcpy(&saved, HELSINKI_LOCALE_D00, sizeof(HELSINKI_LOCALE_D00));
+
+    const epoc::locale winter = epoc::locale_with_home_summer_time(saved, 7200, false);
+    REQUIRE(epoc::locale_effective_utc_offset(winter) == 7200);
+    REQUIRE(epoc::locale_effective_utc_offset(epoc::locale_with_home_summer_time(winter, 7200, true)) == 10800);
+
+    // Another zone's summer time says nothing about this home.
+    REQUIRE(epoc::locale_effective_utc_offset(epoc::locale_with_home_summer_time(saved, -18000, false)) == 10800);
+
+    epoc::locale no_summer = winter;
+    no_summer.home_daylight_saving_zone_ = epoc::daylight_saving_zone_none;
+    REQUIRE(epoc::locale_effective_utc_offset(epoc::locale_with_home_summer_time(no_summer, 7200, true)) == 7200);
+}
+
+#if EKA2L1_PLATFORM(UNIX)
+TEST_CASE("Helsinki's offset follows the date from either saved state", "[locale]") {
+    const char *old = std::getenv("TZ");
+    const std::string restore = old ? old : "";
+    // Helsinki's rule, spelled out so that the test needs no zone database.
+    setenv("TZ", "EET-2EEST,M3.5.0/3,M10.5.0/4", 1);
+    tzset();
+
+    epoc::locale saved{};
+    std::memcpy(&saved, HELSINKI_LOCALE_D00, sizeof(HELSINKI_LOCALE_D00));
+
+    const auto offset_at = [&](const std::int64_t when) {
+        const common::local_time_zone_info tz = common::get_local_time_zone_info(when);
+        const std::int32_t zone = tz.offset_seconds - (tz.daylight_saving ? 3600 : 0);
+        return epoc::locale_effective_utc_offset(epoc::locale_with_home_summer_time(saved, zone, tz.daylight_saving));
+    };
+
+    for (const std::uint32_t bits : { 0u, 1u }) {
+        saved.daylight_saving_ = bits;
+        CHECK(offset_at(1798061000) == 7200); // 23 December 2026
+        CHECK(offset_at(1815566400) == 10800); // 14 July 2027
+        CHECK(offset_at(1806195599) == 7200); // the second before 28 March 2027, 01:00 UTC
+        CHECK(offset_at(1806195600) == 10800);
+        CHECK(offset_at(1824944400) == 7200); // 31 October 2027, 01:00 UTC
+    }
+
+    if (old) {
+        setenv("TZ", restore.c_str(), 1);
+    } else {
+        unsetenv("TZ");
+    }
+    tzset();
+}
+#endif
